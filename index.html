@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Invoice PDF → Excel</title>
+<style>
+body{font-family:Arial,sans-serif;background:#f5f7fb;margin:0;color:#172033}
+.wrap{max-width:1100px;margin:40px auto;padding:0 18px}
+.card{background:white;border-radius:16px;padding:28px;box-shadow:0 6px 24px #00000012}
+h1{margin:0 0 8px}.sub{color:#64748b;margin-bottom:24px}
+.drop{border:2px dashed #94a3b8;border-radius:14px;padding:42px;text-align:center;background:#f8fafc;cursor:pointer}
+.drop.drag{background:#eef2ff;border-color:#6366f1}
+button{border:0;border-radius:10px;padding:11px 18px;cursor:pointer;font-weight:600}
+.primary{background:#4f46e5;color:white}.secondary{background:#e2e8f0;margin-left:8px}
+#status{margin:18px 0;color:#475569}
+.tablewrap{overflow:auto;margin-top:20px}table{width:100%;border-collapse:collapse;min-width:800px}
+th,td{padding:11px;border-bottom:1px solid #e2e8f0;text-align:left}th{background:#f8fafc}
+.bad{color:#b91c1c}.ok{color:#047857}
+.small{font-size:13px;color:#64748b;margin-top:18px}
+</style>
+</head>
+<body>
+<div class="wrap"><div class="card">
+<h1>Invoice PDF → Excel</h1>
+<div class="sub">Upload multiple invoice PDFs and extract the required fields into one Excel file.</div>
+<div id="drop" class="drop">
+  <strong>Drag & drop PDF invoices here</strong><br><br>
+  <span>or</span><br><br>
+  <button class="primary" onclick="fileInput.click()">Choose PDF files</button>
+  <input id="fileInput" type="file" accept="application/pdf" multiple hidden>
+</div>
+<div id="status">No files selected.</div>
+<div>
+<button id="download" class="primary" disabled>Download Excel</button>
+<button id="clear" class="secondary">Clear</button>
+</div>
+<div class="tablewrap"><table id="tbl"><thead><tr>
+<th>INVOICE</th><th>DATE</th><th>DESTINATION</th><th>Service Charges</th><th>TOTAL</th><th>CUSTOMER NAME</th>
+</tr></thead><tbody></tbody></table></div>
+<div class="small">Runs in your browser. PDFs are processed locally by this page. Text-based PDFs work best; scanned/image-only PDFs need OCR.</div>
+</div></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs" type="module"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<script type="module">
+import * as pdfjsLib from "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs";
+pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs";
+
+const input=document.getElementById('fileInput'), drop=document.getElementById('drop');
+const status=document.getElementById('status'), tbody=document.querySelector('#tbl tbody');
+const download=document.getElementById('download'), clear=document.getElementById('clear');
+let rows=[];
+
+input.addEventListener('change',()=>processFiles([...input.files]));
+['dragenter','dragover'].forEach(e=>drop.addEventListener(e,x=>{x.preventDefault();drop.classList.add('drag')}));
+['dragleave','drop'].forEach(e=>drop.addEventListener(e,x=>{x.preventDefault();drop.classList.remove('drag')}));
+drop.addEventListener('drop',e=>processFiles([...e.dataTransfer.files].filter(f=>f.type==='application/pdf')));
+clear.onclick=()=>{rows=[];input.value='';render();status.textContent='No files selected.'};
+
+function clean(s){return (s||'').replace(/\s+/g,' ').trim()}
+function money(s){let m=(s||'').match(/(?:INR|₹)\s*([\d,]+(?:\.\d{1,2})?)/i);return m?m[1].replace(/,/g,''):''}
+
+function field(text, re){let m=text.match(re);return m?clean(m[1]):''}
+
+function extract(text){
+  text=clean(text);
+  let invoice=field(text, /Invoice(?: number)?\s*:?\s*([A-Z0-9-]+)/i);
+  let date=field(text, /Date\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{4})/i);
+  let destination=field(text, /Destination\s*:?\s*([A-Za-z ]+?)(?=\s+(?:DESCRIPTION|CURRENCY|Cost of Visa|Service Charges|$))/i);
+  let customer=field(text, /Invoice to\s+Name:\s*(.*?)(?=\s+Address:)/i);
+  if(!customer) customer=field(text,/Name:\s*(.*?)(?=\s+Address:)/i);
+  let service='';
+  let sm=text.match(/Service Charges\s+(?:INR|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i);
+  if(sm) service=sm[1].replace(/,/g,'');
+  let total=field(text,/TOTAL\s+(?:INR|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i);
+  return {invoice,date,destination,service,total,customer};
+}
+
+async function pdfText(file){
+  const buf=await file.arrayBuffer(), pdf=await pdfjsLib.getDocument({data:buf}).promise;
+  let all='';
+  for(let p=1;p<=pdf.numPages;p++){
+    const page=await pdf.getPage(p), c=await page.getTextContent();
+    all+=' '+c.items.map(x=>x.str).join(' ');
+  }
+  return all;
+}
+
+async function processFiles(files){
+  if(!files.length)return;
+  status.textContent=`Processing ${files.length} PDF(s)...`;
+  for(const f of files){
+    try{let text=await pdfText(f); let r=extract(text); r._file=f.name; rows.push(r)}
+    catch(e){rows.push({invoice:'ERROR',date:'',destination:'',service:'',total:'',customer:f.name,_file:f.name})}
+  }
+  render(); status.textContent=`Done. ${rows.length} invoice(s) processed.`;
+}
+function render(){
+ tbody.innerHTML='';
+ for(const r of rows){
+  const tr=document.createElement('tr');
+  [r.invoice,r.date,r.destination,r.service,r.total,r.customer].forEach(v=>{let td=document.createElement('td');td.textContent=v||'—';tr.appendChild(td)});
+  tbody.appendChild(tr);
+ }
+ download.disabled=!rows.length;
+}
+download.onclick=()=>{
+ const data=rows.map(r=>({'INVOICE':r.invoice,'DATE':r.date,'DESTINATION':r.destination,'Service Charges':r.service,'TOTAL':r.total,'CUSTOMER NAME':r.customer}));
+ const wb=XLSX.utils.book_new(), ws=XLSX.utils.json_to_sheet(data);
+ XLSX.utils.book_append_sheet(wb,ws,'Invoices');
+ XLSX.writeFile(wb,'invoice_data.xlsx');
+};
+</script>
+</body></html>
