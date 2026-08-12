@@ -88,22 +88,59 @@ function extract(text){
 
 async function pdfText(file){
   const buf=await file.arrayBuffer(),pdf=await pdfjsLib.getDocument({data:buf}).promise;
-  let all='';
+  let all='', applicant='';
   for(let p=1;p<=pdf.numPages;p++){
     const page=await pdf.getPage(p),c=await page.getTextContent();
-    all+=' '+c.items.map(x=>x.str).join(' ');
+    const items=c.items.map(x=>({
+      str:(x.str||'').trim(),
+      x:x.transform ? x.transform[4] : 0,
+      y:x.transform ? x.transform[5] : 0
+    })).filter(x=>x.str);
+
+    all+=' '+items.map(x=>x.str).join(' ');
+
+    // The applicant table has:
+    // column 1 = row number, column 2 = full customer name,
+    // column 3 = passport number. Read the whole row between them.
+    const passportCandidates=items.filter(x=>/^[A-Z]{1,3}\d{5,}$/i.test(x.str));
+    for(const passport of passportCandidates){
+      const row=items
+        .filter(x=>Math.abs(x.y-passport.y)<=2.5 && x.x>60 && x.x<passport.x-2)
+        .sort((a,b)=>a.x-b.x);
+
+      // Only accept a row that contains the applicant number "1".
+      const hasOne=row.some(x=>x.str==='1' && x.x<70);
+      if(hasOne){
+        const nameParts=row
+          .filter(x=>x.str!=='1' && x.x>70)
+          .map(x=>x.str)
+          .filter(s=>s && !/^(NO\.?|CUSTOMER|NAME|PASSPORT|NUMBER)$/i.test(s));
+
+        if(nameParts.length){
+          applicant=clean(nameParts.join(' '));
+          break;
+        }
+      }
+    }
   }
-  return all;
+  return {text:all, applicant};
 }
 
 async function processFiles(files){
   if(!files.length)return;
   status.textContent=`Processing ${files.length} PDF(s)...`;
   for(const f of files){
-    try{rows.push(extract(await pdfText(f)))}
-    catch(e){rows.push({invoice:'ERROR',date:'',destination:'',service:'',total:'',customer:f.name})}
+    try{
+      const result=await pdfText(f);
+      const r=extract(result.text);
+      if(result.applicant) r.customer=result.applicant;
+      rows.push(r);
+    }catch(e){
+      rows.push({invoice:'ERROR',date:'',destination:'',service:'',total:'',customer:f.name});
+    }
   }
-  render();status.textContent=`Done. ${rows.length} invoice(s) processed.`;
+  render();
+  status.textContent=`Done. ${rows.length} invoice(s) processed.`;
 }
 
 function render(){
