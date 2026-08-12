@@ -87,25 +87,62 @@ function extract(text){
 }
 
 async function pdfText(file){
-  const buf=await file.arrayBuffer(),pdf=await pdfjsLib.getDocument({data:buf}).promise;
+  const buf=await file.arrayBuffer(), pdf=await pdfjsLib.getDocument({data:buf}).promise;
   let all='', applicant='';
-  for(let p=1;p<=pdf.numPages;p++){
-    const page=await pdf.getPage(p),c=await page.getTextContent();
-    const pageText=c.items.map(x=>(x.str||'').trim()).filter(Boolean).join(' ');
-    all+=' '+pageText;
 
-    // Applicant table: after the header, row 1 contains the complete
-    // customer name followed by the passport number.
-    // Example:
-    // NO. CUSTOMER NAME PASSPORT NUMBER 1 SANDEEP BARDIA B7935011
-    const normalized=pageText.replace(/\s+/g,' ').trim();
-    const m=normalized.match(
-      /NO\.\s+CUSTOMER\s+NAME\s+PASSPORT\s+NUMBER\s+1\s+(.+?)\s+([A-Z]{1,3}\d{5,})\b/i
+  for(let p=1;p<=pdf.numPages;p++){
+    const page=await pdf.getPage(p);
+    const c=await page.getTextContent();
+
+    const items=c.items.map(x=>({
+      str:(x.str||'').trim(),
+      x:x.transform ? x.transform[4] : 0,
+      y:x.transform ? x.transform[5] : 0
+    })).filter(x=>x.str);
+
+    // IMPORTANT: PDF text is often stored as separate words/columns.
+    // Rebuild visual lines first, then read the applicant row.
+    const sorted=[...items].sort((a,b)=>b.y-a.y || a.x-b.x);
+    const lines=[];
+    for(const item of sorted){
+      let line=lines.find(l=>Math.abs(l.y-item.y)<3);
+      if(!line){ line={y:item.y,items:[]}; lines.push(line); }
+      line.items.push(item);
+    }
+    lines.forEach(l=>l.items.sort((a,b)=>a.x-b.x));
+
+    const lineTexts=lines.map(l=>l.items.map(i=>i.str).join(' ').replace(/\s+/g,' ').trim());
+    all+=' '+lineTexts.join(' ');
+
+    // Look for the row immediately following the table header.
+    const headerIndex=lineTexts.findIndex(s =>
+      /NO\.\s+CUSTOMER\s+NAME\s+PASSPORT\s+NUMBER/i.test(s)
     );
-    if(m){
-      applicant=clean(m[1]);
+
+    if(headerIndex>=0){
+      for(let i=headerIndex+1;i<Math.min(headerIndex+4,lineTexts.length);i++){
+        const line=lineTexts[i];
+
+        // Normal PDF layout: "1" + full name + passport on the same visual row.
+        const m=line.match(/^1\s+(.+?)\s+([A-Z]{1,3}\d{5,})$/i);
+        if(m){
+          applicant=clean(m[1]);
+          break;
+        }
+
+        // Some PDFs split the row across separate visual lines.
+        if(/^\s*1\s*$/.test(line) && i+1<lineTexts.length){
+          const next=lineTexts[i+1];
+          const m2=next.match(/^(.+?)\s+([A-Z]{1,3}\d{5,})$/i);
+          if(m2){
+            applicant=clean(m2[1]);
+            break;
+          }
+        }
+      }
     }
   }
+
   return {text:all, applicant};
 }
 
